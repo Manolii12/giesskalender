@@ -704,7 +704,8 @@
     const linked = !!GiessSync.code;
     const last = GiessSync.lastSync;
     $('#sync-text').textContent = (SYNC_TEXT[st] || '') +
-      (linked && st === 'on' && last ? ` Zuletzt abgeglichen um ${last.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr.` : '');
+      (linked && st === 'on' && last ? ` Zuletzt abgeglichen um ${last.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr.` : '') +
+      (linked && GiessSync.lastError ? ` (Fehler: ${GiessSync.lastError})` : '');
     $('#sync-off').hidden = linked;
     $('#sync-on').hidden = !linked;
     $('#sync-code').textContent = GiessSync.formatCode(GiessSync.code);

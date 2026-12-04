@@ -39,6 +39,8 @@
   let firstSnapshot = true;
   let lastSync = null;   // Zeitpunkt des letzten Abgleichs mit dem Server
   let startedAt = 0;
+  let lastError = null;  // letzte Fehlermeldung, zur Fehlersuche in den Einstellungen sichtbar
+  const noteError = (e) => { lastError = String((e && (e.code || e.message)) || e).slice(0, 120); listeners.forEach((fn) => { try { fn(status); } catch (x) {} }); };
   const remote = new Map(); // id -> zuletzt gesehene Cloud-Fassung
   const listeners = new Set();
   let chain = Promise.resolve();
@@ -132,7 +134,7 @@
     // reiht sie aber in dieser Reihenfolge ein (Foto vor Pflanze).
     if (data.photoRev && (!prev || prev.photoRev !== data.photoRev)) {
       let photoData = null;
-      try { photoData = await shrinkPhoto(p.photo); } catch (e) { console.warn('[sync] Foto nicht lesbar', e); }
+      try { photoData = await shrinkPhoto(p.photo); } catch (e) { console.warn('[sync] Foto nicht lesbar', e); noteError('Foto: ' + (e && e.message || e)); }
       // Klappt das Foto nicht, geht die Pflanze trotzdem raus – nur ohne Bild.
       if (photoData) write(sdk.setDoc(photoDoc(p.id), { rev: data.photoRev, data: photoData }));
       else data.photoRev = null;
@@ -140,7 +142,7 @@
     remote.set(p.id, data);
     write(sdk.setDoc(plantDoc(p.id), data));
   }
-  const write = (promise) => promise.catch((e) => { console.warn('[sync]', e); setStatus('error'); });
+  const write = (promise) => promise.catch((e) => { console.warn('[sync]', e); noteError(e); setStatus('error'); });
 
   async function uploadDelete(id, ts) {
     if (!code || !sdk) return;
@@ -193,7 +195,7 @@
     for (const p of [...api.all()]) {
       const r = remote.get(p.id);
       if (!r || (Number(p.updatedAt) || 0) > (Number(r.updatedAt) || 0)) {
-        try { await upload(p); } catch (e) { console.warn('[sync] Hochladen fehlgeschlagen', p.id, e); }
+        try { await upload(p); } catch (e) { console.warn('[sync] Hochladen fehlgeschlagen', p.id, e); noteError(e); }
       }
     }
     const m = await loadMeta();
@@ -239,6 +241,7 @@
       });
     }, (err) => {
       console.warn('[sync]', err);
+      noteError(err);
       setStatus('error');
     });
   }
@@ -258,6 +261,7 @@
     if (!code || !GiessSync.configured) return;
     if (!force && Date.now() - startedAt < 3000) return;
     stop();
+    lastError = null;
     start();
   }
 
@@ -280,6 +284,7 @@
       root.addEventListener('online', () => restart());
     },
     get lastSync() { return lastSync; },
+    get lastError() { return lastError; },
     /** Von Hand neu abgleichen. */
     refresh() { restart(true); },
     /** Neuen Code erzeugen – dieses Gerät lädt seine Pflanzen hoch. */

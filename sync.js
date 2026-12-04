@@ -14,7 +14,14 @@
 
   // Öffentliche Web-Konfiguration aus der Firebase-Konsole (ist kein Geheimnis).
   // Solange hier null steht, ist der Abgleich in der App ausgeblendet.
-  const FIREBASE_CONFIG = null;
+  const FIREBASE_CONFIG = {
+    apiKey: 'AIzaSyBddDQAZLHgJ8j3RRGiARC3xpO71b0z4w8',
+    authDomain: 'giessela-f97c9.firebaseapp.com',
+    projectId: 'giessela-f97c9',
+    storageBucket: 'giessela-f97c9.firebasestorage.app',
+    messagingSenderId: '726586707326',
+    appId: '1:726586707326:web:27f08bfba18fb0236bb72f',
+  };
   const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
 
   const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // ohne I, O, 0, 1 – 32 Zeichen

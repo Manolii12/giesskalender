@@ -1,0 +1,294 @@
+/*
+ * Gießela – Abgleich zwischen Geräten (ohne Konto, mit Sync-Code).
+ *
+ * Alle Geräte mit demselben Code teilen sich eine Pflanzenliste in Firebase
+ * Firestore unter gardens/{CODE}/plants/{id} (Fotos getrennt unter photos/{id}).
+ * Die Daten bleiben weiterhin lokal in IndexedDB – die Cloud gleicht nur ab.
+ * Bei Konflikten gewinnt die zuletzt geänderte Fassung einer Pflanze (updatedAt).
+ *
+ * Klassisches Skript; das Firebase-SDK wird erst bei Bedarf per import() geladen,
+ * damit die App ohne Sync (und offline) genauso schnell startet wie bisher.
+ */
+(function (root) {
+  'use strict';
+
+  // Öffentliche Web-Konfiguration aus der Firebase-Konsole (ist kein Geheimnis).
+  // Solange hier null steht, ist der Abgleich in der App ausgeblendet.
+  const FIREBASE_CONFIG = null;
+  const SDK = 'https://www.gstatic.com/firebasejs/13.4.0';
+
+  const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // ohne I, O, 0, 1 – 32 Zeichen
+  const CODE_LEN = 16; // 80 Bit Zufall
+  const PHOTO_MAX = 800; // Kantenlänge der Fotos in der Cloud
+
+  const { db } = root.Core;
+
+  let api = null;        // Brücke zur Oberfläche (app.js)
+  let sdk = null;        // geladene Firestore-Funktionen
+  let fs = null;         // Firestore-Instanz
+  let code = null;
+  let unsub = null;
+  let status = 'off';    // unconfigured | off | connecting | on | offline | error
+  let firstSnapshot = true;
+  const remote = new Map(); // id -> zuletzt gesehene Cloud-Fassung
+  const listeners = new Set();
+  let chain = Promise.resolve();
+  const queue = (fn) => (chain = chain.then(fn).catch((e) => { console.warn('[sync]', e); }));
+
+  // ---------- Code ----------
+  function newCode() {
+    const bytes = crypto.getRandomValues(new Uint8Array(CODE_LEN));
+    return Array.from(bytes, (b) => ALPHABET[b & 31]).join('');
+  }
+  function normalizeCode(s) {
+    const c = String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (c.length !== CODE_LEN) return null;
+    for (const ch of c) if (!ALPHABET.includes(ch)) return null;
+    return c;
+  }
+  const formatCode = (c) => (c ? c.match(/.{1,4}/g).join('-') : '');
+
+  // ---------- Status ----------
+  function setStatus(s) {
+    if (status === s) return;
+    status = s;
+    listeners.forEach((fn) => { try { fn(status); } catch (e) {} });
+  }
+
+  // ---------- Hilfen ----------
+  const rid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+  const blobToDataURL = (b) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
+  const dataURLToBlob = async (u) => (await fetch(u)).blob();
+
+  async function shrinkPhoto(blob) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      const scale = Math.min(1, PHOTO_MAX / Math.max(bmp.width, bmp.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(bmp.width * scale);
+      canvas.height = Math.round(bmp.height * scale);
+      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const small = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.75));
+      return blobToDataURL(small || blob);
+    } catch (e) {
+      return blobToDataURL(blob);
+    }
+  }
+
+  /** Pflanze für Firestore: ohne Foto-Blob, ohne undefined-Werte. */
+  function toRemote(p) {
+    const { photo, ...rest } = p;
+    const out = JSON.parse(JSON.stringify(rest));
+    out.photoRev = photo instanceof Blob ? (p.photoRev || null) : null;
+    out.updatedAt = Number(p.updatedAt) || 0;
+    return out;
+  }
+
+  // ---------- Gespeicherter Zustand ----------
+  async function loadMeta() {
+    return (await db.get('meta', 'sync')) || { key: 'sync', code: null, pendingDeletes: {} };
+  }
+  async function saveMeta(patch) {
+    const m = await loadMeta();
+    await db.put('meta', { ...m, ...patch, key: 'sync' });
+  }
+
+  // ---------- Firebase ----------
+  async function loadSdk() {
+    if (sdk) return sdk;
+    if (root.__giessSyncSdk) { sdk = await root.__giessSyncSdk(); return sdk; } // für Tests
+    const [appMod, fsMod] = await Promise.all([
+      import(`${SDK}/firebase-app.js`),
+      import(`${SDK}/firebase-firestore.js`),
+    ]);
+    const app = appMod.getApps().length ? appMod.getApp() : appMod.initializeApp(FIREBASE_CONFIG);
+    sdk = { ...fsMod, firestore: fsMod.getFirestore(app) };
+    return sdk;
+  }
+  const plantsCol = () => sdk.collection(fs, 'gardens', code, 'plants');
+  const plantDoc = (id) => sdk.doc(fs, 'gardens', code, 'plants', id);
+  const photoDoc = (id) => sdk.doc(fs, 'gardens', code, 'photos', id);
+
+  // ---------- Hochladen ----------
+  async function upload(p) {
+    if (!code || !sdk) return;
+    // Ältere Pflanzen haben noch keine Foto-Kennung: einmalig vergeben.
+    if (p.photo instanceof Blob && !p.photoRev) {
+      p = { ...p, photoRev: rid() };
+      await api.saveLocal(p);
+    }
+    const data = toRemote(p);
+    const prev = remote.get(p.id);
+    // Schreibvorgänge nicht abwarten: Ohne Netz bestätigt Firestore erst später,
+    // reiht sie aber in dieser Reihenfolge ein (Foto vor Pflanze).
+    if (data.photoRev && (!prev || prev.photoRev !== data.photoRev)) {
+      write(sdk.setDoc(photoDoc(p.id), { rev: data.photoRev, data: await shrinkPhoto(p.photo) }));
+    }
+    remote.set(p.id, data);
+    write(sdk.setDoc(plantDoc(p.id), data));
+  }
+  const write = (promise) => promise.catch((e) => { console.warn('[sync]', e); setStatus('error'); });
+
+  async function uploadDelete(id, ts) {
+    if (!code || !sdk) return;
+    const data = { id, deleted: true, updatedAt: ts };
+    remote.set(id, data);
+    sdk.deleteDoc(photoDoc(id)).catch(() => {});
+    write(sdk.setDoc(plantDoc(id), data).then(() => queue(async () => {
+      // Erst nach Bestätigung durch den Server vergessen.
+      const m = await loadMeta();
+      if (m.pendingDeletes && m.pendingDeletes[id] === ts) {
+        delete m.pendingDeletes[id];
+        await saveMeta({ pendingDeletes: m.pendingDeletes });
+      }
+    })));
+  }
+
+  // ---------- Übernehmen ----------
+  async function applyRemote(r) {
+    const local = api.get(r.id);
+    const localTs = local ? Number(local.updatedAt) || 0 : -1;
+    if (r.deleted) {
+      if (local && localTs <= r.updatedAt) await api.removeLocal(r.id);
+      return;
+    }
+    if (!r.id || !r.name || !r.lastWatered) return;
+    if (local && localTs >= r.updatedAt) return;
+    const meta = await loadMeta();
+    if (meta.pendingDeletes && meta.pendingDeletes[r.id] >= r.updatedAt) return; // hier gelöscht, noch nicht hochgeladen
+
+    let photo = null;
+    let photoRev = null;
+    if (r.photoRev) {
+      if (local && local.photoRev === r.photoRev && local.photo instanceof Blob) {
+        photo = local.photo; photoRev = r.photoRev;
+      } else {
+        const snap = await sdk.getDoc(photoDoc(r.id)).catch(() => null);
+        const d = snap && snap.exists() ? snap.data() : null;
+        if (d && d.rev === r.photoRev && typeof d.data === 'string' && d.data.startsWith('data:')) {
+          photo = await dataURLToBlob(d.data); photoRev = r.photoRev;
+        }
+      }
+    }
+    const { deleted, ...rest } = r;
+    await api.saveLocal({ ...rest, photo, photoRev });
+  }
+
+  async function reconcile() {
+    // Lokale Stände, die neuer sind als die Cloud (z. B. offline geändert), hochladen.
+    for (const p of api.all()) {
+      const r = remote.get(p.id);
+      if (!r || (Number(p.updatedAt) || 0) > (Number(r.updatedAt) || 0)) await upload(p);
+    }
+    const m = await loadMeta();
+    for (const [id, ts] of Object.entries(m.pendingDeletes || {})) await uploadDelete(id, ts);
+  }
+
+  // ---------- Verbinden ----------
+  async function start() {
+    if (!FIREBASE_CONFIG && !root.__giessSyncSdk) { setStatus('unconfigured'); return; }
+    if (!code) { setStatus('off'); return; }
+    setStatus('connecting');
+    try {
+      await loadSdk();
+      fs = sdk.firestore;
+    } catch (e) {
+      console.warn('[sync] SDK nicht geladen', e);
+      setStatus(navigator.onLine === false ? 'offline' : 'error');
+      // Später noch einmal versuchen, z. B. wenn das Netz zurück ist.
+      root.addEventListener('online', () => { if (code && !unsub) start(); }, { once: true });
+      return;
+    }
+    firstSnapshot = true;
+    remote.clear();
+    const myCode = code;
+    unsub = sdk.onSnapshot(plantsCol(), { includeMetadataChanges: true }, (snap) => {
+      if (code !== myCode) return;
+      setStatus(snap.metadata.fromCache ? 'offline' : 'on');
+      const changes = snap.docChanges().filter((c) => c.type !== 'removed').map((c) => c.doc.data());
+      const isFirst = firstSnapshot && !snap.metadata.fromCache;
+      if (isFirst) firstSnapshot = false;
+      queue(async () => {
+        for (const r of changes) {
+          if (!r || !r.id) continue;
+          remote.set(r.id, r);
+          await applyRemote(r);
+        }
+        if (isFirst) await reconcile();
+      });
+    }, (err) => {
+      console.warn('[sync]', err);
+      setStatus('error');
+    });
+  }
+
+  function stop() {
+    if (unsub) { unsub(); unsub = null; }
+    remote.clear();
+  }
+
+  // ---------- Öffentliche Schnittstelle ----------
+  const GiessSync = {
+    get configured() { return !!(FIREBASE_CONFIG || root.__giessSyncSdk); },
+    get status() { return status; },
+    get code() { return code; },
+    formatCode,
+    normalizeCode,
+    onStatus(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+
+    async init(bridge) {
+      api = bridge;
+      if (!this.configured) { setStatus('unconfigured'); return; }
+      code = (await loadMeta()).code || null;
+      if (code) start(); else setStatus('off');
+    },
+    /** Neuen Code erzeugen – dieses Gerät lädt seine Pflanzen hoch. */
+    async create() {
+      stop();
+      code = newCode();
+      await saveMeta({ code, pendingDeletes: {} });
+      await start();
+      return code;
+    },
+    /** Mit einem vorhandenen Code verbinden – Pflanzen werden zusammengeführt. */
+    async join(input) {
+      const c = normalizeCode(input);
+      if (!c) throw new Error('code');
+      stop();
+      code = c;
+      await saveMeta({ code, pendingDeletes: {} });
+      await start();
+      return code;
+    },
+    /** Dieses Gerät trennen. Die Pflanzen bleiben auf dem Gerät. */
+    async leave() {
+      stop();
+      code = null;
+      await saveMeta({ code: null, pendingDeletes: {} });
+      setStatus('off');
+    },
+    /** Lokale Änderung an einer Pflanze. */
+    push(p) {
+      if (!code || !sdk || !unsub) return;
+      queue(() => upload(p));
+    },
+    /** Lokales Löschen; wird gemerkt, falls gerade kein Netz da ist. */
+    remove(id) {
+      if (!code) return;
+      const ts = Date.now();
+      queue(async () => {
+        const m = await loadMeta();
+        await saveMeta({ pendingDeletes: { ...(m.pendingDeletes || {}), [id]: ts } });
+        if (sdk && unsub) await uploadDelete(id, ts);
+      });
+    },
+    pushAll() {
+      if (!code || !sdk || !unsub) return;
+      queue(async () => { for (const p of api.all()) await upload(p); });
+    },
+    /** Für Tests: wartet, bis alle anstehenden Abgleiche erledigt sind. */
+    idle() { return chain; },
+  };
+
+  root.GiessSync = GiessSync;
+})(self);

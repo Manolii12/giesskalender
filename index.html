@@ -19,6 +19,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <script src="core.js"></script>
+  <script src="sync.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -204,9 +205,33 @@
       </label>
     </section>
 
+    <section class="group" id="sync-group" hidden>
+      <h3>Auf mehreren Geräten</h3>
+      <p class="muted" id="sync-text"></p>
+      <div id="sync-off">
+        <div class="btn-row">
+          <button class="btn small" id="sync-new">Neuen Code erstellen</button>
+          <button class="btn small" id="sync-join-open">Code eingeben</button>
+        </div>
+        <div class="other-date sync-join" id="sync-join">
+          <input id="sync-code-input" placeholder="ABCD-EFGH-JKLM-NPQR" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="24" aria-label="Sync-Code">
+          <button class="btn primary small" id="sync-join-btn">Verbinden</button>
+        </div>
+      </div>
+      <div id="sync-on" hidden>
+        <p class="sync-label">Dein Code – auf dem anderen Gerät unter <strong>Code eingeben</strong> eintippen:</p>
+        <p class="sync-code" id="sync-code"></p>
+        <p class="muted">Behandle den Code wie einen Schlüssel: Wer ihn kennt, sieht und ändert deine Pflanzen.</p>
+        <div class="btn-row">
+          <button class="btn small" id="sync-share"><svg><use href="#i-share"/></svg>Code teilen</button>
+          <button class="btn small danger" id="sync-leave">Gerät trennen</button>
+        </div>
+      </div>
+    </section>
+
     <section class="group">
       <h3>Daten</h3>
-      <p class="muted">Alles bleibt auf diesem Gerät. Mit einer Sicherung kannst du deine Pflanzen auf ein anderes Gerät mitnehmen.</p>
+      <p class="muted" id="data-text">Alles bleibt auf diesem Gerät. Mit einer Sicherung kannst du deine Pflanzen auf ein anderes Gerät mitnehmen.</p>
       <div class="btn-row">
         <button class="btn small" id="export-btn">Sicherung speichern</button>
         <label class="btn small">Sicherung laden<input type="file" accept="application/json,.json" id="import-input" hidden></label>

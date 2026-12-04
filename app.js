@@ -702,7 +702,10 @@
     group.hidden = st === 'unconfigured';
     if (group.hidden) return;
     const linked = !!GiessSync.code;
-    $('#sync-text').textContent = SYNC_TEXT[st] || '';
+    const last = GiessSync.lastSync;
+    $('#sync-text').textContent = (SYNC_TEXT[st] || '') +
+      (linked && st === 'on' && last ? ` Zuletzt abgeglichen um ${last.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })} Uhr.` : '') +
+      (linked && GiessSync.lastError ? ` (Fehler: ${GiessSync.lastError})` : '');
     $('#sync-off').hidden = linked;
     $('#sync-on').hidden = !linked;
     $('#sync-code').textContent = GiessSync.formatCode(GiessSync.code);
@@ -739,6 +742,7 @@
     } catch (e) { if (e && e.name === 'AbortError') return; }
     try { await navigator.clipboard.writeText(text); toast('Code kopiert'); } catch (e) { toast(text); }
   });
+  $('#sync-refresh').addEventListener('click', () => { GiessSync.refresh(); toast('Wird abgeglichen …'); });
   $('#sync-leave').addEventListener('click', async () => {
     if (!confirm('Dieses Gerät trennen? Die Pflanzen bleiben hier gespeichert, werden aber nicht mehr abgeglichen. Mit dem Code kannst du dich jederzeit wieder verbinden.')) return;
     await GiessSync.leave();

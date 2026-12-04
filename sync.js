@@ -37,6 +37,8 @@
   let unsub = null;
   let status = 'off';    // unconfigured | off | connecting | on | offline | error
   let firstSnapshot = true;
+  let lastSync = null;   // Zeitpunkt des letzten Abgleichs mit dem Server
+  let startedAt = 0;
   const remote = new Map(); // id -> zuletzt gesehene Cloud-Fassung
   const listeners = new Set();
   let chain = Promise.resolve();
@@ -129,7 +131,11 @@
     // Schreibvorgänge nicht abwarten: Ohne Netz bestätigt Firestore erst später,
     // reiht sie aber in dieser Reihenfolge ein (Foto vor Pflanze).
     if (data.photoRev && (!prev || prev.photoRev !== data.photoRev)) {
-      write(sdk.setDoc(photoDoc(p.id), { rev: data.photoRev, data: await shrinkPhoto(p.photo) }));
+      let photoData = null;
+      try { photoData = await shrinkPhoto(p.photo); } catch (e) { console.warn('[sync] Foto nicht lesbar', e); }
+      // Klappt das Foto nicht, geht die Pflanze trotzdem raus – nur ohne Bild.
+      if (photoData) write(sdk.setDoc(photoDoc(p.id), { rev: data.photoRev, data: photoData }));
+      else data.photoRev = null;
     }
     remote.set(p.id, data);
     write(sdk.setDoc(plantDoc(p.id), data));
@@ -183,12 +189,17 @@
 
   async function reconcile() {
     // Lokale Stände, die neuer sind als die Cloud (z. B. offline geändert), hochladen.
-    for (const p of api.all()) {
+    // Jede Pflanze einzeln absichern, damit ein Fehler nicht den Rest aufhält.
+    for (const p of [...api.all()]) {
       const r = remote.get(p.id);
-      if (!r || (Number(p.updatedAt) || 0) > (Number(r.updatedAt) || 0)) await upload(p);
+      if (!r || (Number(p.updatedAt) || 0) > (Number(r.updatedAt) || 0)) {
+        try { await upload(p); } catch (e) { console.warn('[sync] Hochladen fehlgeschlagen', p.id, e); }
+      }
     }
     const m = await loadMeta();
-    for (const [id, ts] of Object.entries(m.pendingDeletes || {})) await uploadDelete(id, ts);
+    for (const [id, ts] of Object.entries(m.pendingDeletes || {})) {
+      try { await uploadDelete(id, ts); } catch (e) { console.warn('[sync]', e); }
+    }
   }
 
   // ---------- Verbinden ----------
@@ -208,10 +219,13 @@
     }
     firstSnapshot = true;
     remote.clear();
+    startedAt = Date.now();
     const myCode = code;
     unsub = sdk.onSnapshot(plantsCol(), { includeMetadataChanges: true }, (snap) => {
       if (code !== myCode) return;
+      if (!snap.metadata.fromCache) lastSync = new Date();
       setStatus(snap.metadata.fromCache ? 'offline' : 'on');
+      if (!snap.metadata.fromCache) listeners.forEach((fn) => { try { fn(status); } catch (e) {} });
       const changes = snap.docChanges().filter((c) => c.type !== 'removed').map((c) => c.doc.data());
       const isFirst = firstSnapshot && !snap.metadata.fromCache;
       if (isFirst) firstSnapshot = false;
@@ -234,6 +248,19 @@
     remote.clear();
   }
 
+  /**
+   * Verbindung frisch aufbauen. iOS friert Web-Apps im Hintergrund ein; die
+   * Live-Verbindung zu Firestore merkt das oft nicht und bleibt stumm.
+   * Deshalb beim Zurückkehren in die App neu verbinden, alles neu lesen und
+   * eigene Änderungen erneut abgleichen.
+   */
+  function restart(force) {
+    if (!code || !GiessSync.configured) return;
+    if (!force && Date.now() - startedAt < 3000) return;
+    stop();
+    start();
+  }
+
   // ---------- Öffentliche Schnittstelle ----------
   const GiessSync = {
     get configured() { return !!(FIREBASE_CONFIG || root.__giessSyncSdk); },
@@ -248,7 +275,13 @@
       if (!this.configured) { setStatus('unconfigured'); return; }
       code = (await loadMeta()).code || null;
       if (code) start(); else setStatus('off');
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') restart(); });
+      root.addEventListener('pageshow', (e) => { if (e.persisted) restart(); });
+      root.addEventListener('online', () => restart());
     },
+    get lastSync() { return lastSync; },
+    /** Von Hand neu abgleichen. */
+    refresh() { restart(true); },
     /** Neuen Code erzeugen – dieses Gerät lädt seine Pflanzen hoch. */
     async create() {
       stop();
@@ -291,7 +324,11 @@
     },
     pushAll() {
       if (!code || !sdk || !unsub) return;
-      queue(async () => { for (const p of api.all()) await upload(p); });
+      queue(async () => {
+        for (const p of [...api.all()]) {
+          try { await upload(p); } catch (e) { console.warn('[sync]', e); }
+        }
+      });
     },
     /** Für Tests: wartet, bis alle anstehenden Abgleiche erledigt sind. */
     idle() { return chain; },

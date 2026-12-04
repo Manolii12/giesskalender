@@ -75,18 +75,24 @@
     state.settings = await getSettings();
     state.plants = await db.all('plants');
   }
-  async function savePlant(p) {
+  /** Speichert eine Pflanze. Lokale Änderungen bekommen einen Zeitstempel und gehen an den Abgleich. */
+  async function savePlant(p, opts = {}) {
+    if (!opts.remote) p = { ...p, updatedAt: Date.now() };
     await db.put('plants', p);
     const i = state.plants.findIndex((x) => x.id === p.id);
     if (i >= 0) state.plants[i] = p; else state.plants.push(p);
     afterChange();
+    if (!opts.remote) GiessSync.push(p);
+    return p;
   }
-  async function removePlant(id) {
+  async function removePlant(id, opts = {}) {
     await db.del('plants', id);
     state.plants = state.plants.filter((p) => p.id !== id);
     const hit = photoUrls.get(id);
     if (hit) { URL.revokeObjectURL(hit.url); photoUrls.delete(id); }
+    if (state.detailId === id && $('#detail-sheet').open) $('#detail-sheet').close();
     afterChange();
+    if (!opts.remote) GiessSync.remove(id);
   }
   function afterChange() {
     render();
@@ -557,6 +563,7 @@
       notes: $('#f-notes').value.trim(),
       ...fert,
       photo: state.draftPhoto !== undefined ? state.draftPhoto : (existing?.photo || null),
+      photoRev: state.draftPhoto !== undefined ? (state.draftPhoto ? uid() : null) : (existing?.photoRev || null),
     };
     // Wenn das Datum bewusst geändert wurde, gilt es als letzter Gießtag.
     if (existing && $('#f-last').value !== existing.lastWatered) plant.lastWatered = last;
@@ -662,8 +669,10 @@
       const data = JSON.parse(await file.text());
       if (data.app !== 'giesskalender' || !Array.isArray(data.plants)) throw new Error('format');
       if (!confirm(`${data.plants.length} Pflanzen aus der Sicherung übernehmen? Pflanzen mit gleicher Kennung werden überschrieben.`)) return;
+      const now = Date.now();
       for (const raw of data.plants) {
-        const p = { ...raw, photo: typeof raw.photo === 'string' && raw.photo.startsWith('data:') ? await dataURLToBlob(raw.photo) : null };
+        const photo = typeof raw.photo === 'string' && raw.photo.startsWith('data:') ? await dataURLToBlob(raw.photo) : null;
+        const p = { ...raw, photo, photoRev: photo ? (raw.photoRev || uid()) : null, updatedAt: now };
         if (!p.id || !p.name || !p.lastWatered) continue;
         await db.put('plants', p);
       }
@@ -671,11 +680,71 @@
       await load();
       afterChange();
       fillSettings();
+      GiessSync.pushAll();
       toast('Sicherung geladen');
     } catch (err) {
       toast('Diese Datei ist keine gültige Sicherung');
     }
   }
+
+  // ---------- Geräte verbinden ----------
+  const SYNC_TEXT = {
+    unconfigured: '',
+    off: 'Verbinde dein Handy, Tablet oder ein zweites Handy: Alle Geräte mit demselben Code sehen dieselben Pflanzen und Gießeinträge. Ein Konto brauchst du nicht.',
+    connecting: 'Verbinde …',
+    on: 'Verbunden – Änderungen erscheinen automatisch auf deinen anderen Geräten.',
+    offline: 'Gerade offline – Änderungen werden abgeglichen, sobald wieder Internet da ist.',
+    error: 'Abgleich gerade nicht möglich. Prüfe die Internetverbindung, sonst später noch einmal versuchen.',
+  };
+  function renderSync() {
+    const st = GiessSync.status;
+    const group = $('#sync-group');
+    group.hidden = st === 'unconfigured';
+    if (group.hidden) return;
+    const linked = !!GiessSync.code;
+    $('#sync-text').textContent = SYNC_TEXT[st] || '';
+    $('#sync-off').hidden = linked;
+    $('#sync-on').hidden = !linked;
+    $('#sync-code').textContent = GiessSync.formatCode(GiessSync.code);
+    $('#data-text').textContent = linked
+      ? 'Deine Pflanzen liegen auf diesem Gerät und werden über deinen Code abgeglichen. Eine Sicherung schadet trotzdem nicht.'
+      : 'Alles bleibt auf diesem Gerät. Mit einer Sicherung kannst du deine Pflanzen auf ein anderes Gerät mitnehmen.';
+  }
+  GiessSync.onStatus(renderSync);
+
+  $('#sync-new').addEventListener('click', async () => {
+    if (!confirm('Einen neuen Code erstellen? Die Pflanzen von diesem Gerät werden dann in deinem geschützten Bereich gespeichert, und weitere Geräte können sich mit dem Code verbinden.')) return;
+    await GiessSync.create();
+    renderSync();
+    toast('Code erstellt – jetzt auf dem anderen Gerät eingeben');
+  });
+  $('#sync-join-open').addEventListener('click', () => {
+    $('#sync-join').classList.toggle('open');
+    if ($('#sync-join').classList.contains('open')) $('#sync-code-input').focus();
+  });
+  $('#sync-join-btn').addEventListener('click', async () => {
+    const input = $('#sync-code-input').value;
+    if (!GiessSync.normalizeCode(input)) { toast('Der Code hat 16 Zeichen, z. B. ABCD-EFGH-JKLM-NPQR'); return; }
+    if (state.plants.length && !confirm('Mit diesem Code verbinden? Die Pflanzen von diesem Gerät werden mit denen der anderen Geräte zusammengeführt.')) return;
+    await GiessSync.join(input);
+    $('#sync-code-input').value = '';
+    $('#sync-join').classList.remove('open');
+    renderSync();
+    toast('Verbunden');
+  });
+  $('#sync-share').addEventListener('click', async () => {
+    const text = GiessSync.formatCode(GiessSync.code);
+    try {
+      if (navigator.share) { await navigator.share({ title: 'Gießela-Code', text }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(text); toast('Code kopiert'); } catch (e) { toast(text); }
+  });
+  $('#sync-leave').addEventListener('click', async () => {
+    if (!confirm('Dieses Gerät trennen? Die Pflanzen bleiben hier gespeichert, werden aber nicht mehr abgeglichen. Mit dem Code kannst du dich jederzeit wieder verbinden.')) return;
+    await GiessSync.leave();
+    renderSync();
+    toast('Getrennt');
+  });
 
   // ---------- Benachrichtigungen ----------
   const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 && !/Android/.test(navigator.userAgent));
@@ -766,7 +835,7 @@
     afterChange();
   }
 
-  $('#open-settings').addEventListener('click', () => { fillSettings(); notifState(); openSheet($('#settings-sheet')); });
+  $('#open-settings').addEventListener('click', () => { fillSettings(); notifState(); renderSync(); openSheet($('#settings-sheet')); });
   $('#s-time').addEventListener('change', (e) => e.target.value && updateSetting({ reminderTime: e.target.value, lastNotified: null }));
   $('#s-winter').addEventListener('change', (e) => updateSetting({ winterMode: e.target.checked }));
   $('#s-fwinter').addEventListener('change', (e) => updateSetting({ fertWinterPause: e.target.checked }));
@@ -787,5 +856,11 @@
   load().then(() => {
     render();
     setupWorker();
+    GiessSync.init({
+      all: () => state.plants,
+      get: (id) => byId(id),
+      saveLocal: (p) => savePlant(p, { remote: true }),
+      removeLocal: (id) => removePlant(id, { remote: true }),
+    });
   });
 })();

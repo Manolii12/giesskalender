@@ -1,0 +1,17 @@
+rules_version = '2';
+
+// Regeln für den Geräte-Abgleich von Gießela.
+// Nur wer den 16-stelligen Sync-Code kennt, kann die zugehörigen Pflanzen lesen
+// und ändern. Eine Liste aller Codes kann niemand abrufen.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /gardens/{code}/{kind}/{docId} {
+      function validPath() {
+        return code.matches('^[A-HJ-NP-Z2-9]{16}$') && kind in ['plants', 'photos'];
+      }
+      allow get, list: if validPath();
+      allow create, update: if validPath() && request.resource.data.keys().size() < 40;
+      allow delete: if validPath() && kind == 'photos';
+    }
+  }
+}

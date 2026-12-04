@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Cache, Hintergrund-Prüfung, Klick auf Benachrichtigung */
 importScripts('core.js');
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL = `giess-shell-${VERSION}`;
 const RUNTIME = `giess-runtime-${VERSION}`;
 const SHELL_FILES = [
@@ -10,6 +10,7 @@ const SHELL_FILES = [
   'styles.css',
   'app.js',
   'core.js',
+  'sync.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',

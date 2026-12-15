@@ -719,6 +719,7 @@
     if (!confirm('Einen neuen Code erstellen? Die Pflanzen von diesem Gerät werden dann in deinem geschützten Bereich gespeichert, und weitere Geräte können sich mit dem Code verbinden.')) return;
     await GiessSync.create();
     renderSync();
+    notifState();
     toast('Code erstellt – jetzt auf dem anderen Gerät eingeben');
   });
   $('#sync-join-open').addEventListener('click', () => {
@@ -746,7 +747,9 @@
   $('#sync-leave').addEventListener('click', async () => {
     if (!confirm('Dieses Gerät trennen? Die Pflanzen bleiben hier gespeichert, werden aber nicht mehr abgeglichen. Mit dem Code kannst du dich jederzeit wieder verbinden.')) return;
     await GiessSync.leave();
+    pushActive = false;
     renderSync();
+    notifState();
     toast('Getrennt');
   });
 
@@ -762,6 +765,7 @@
       await navigator.serviceWorker.ready;
       await registerPeriodic();
       pingWorker();
+      syncPush();
     } catch (e) { /* lokal ohne HTTPS o. ä. */ }
   }
   async function registerPeriodic() {
@@ -773,6 +777,43 @@
       return true;
     } catch (e) { return false; }
   }
+  // Öffentlicher VAPID-Schlüssel für Web-Push (der private liegt als Secret in GitHub).
+  const VAPID_PUBLIC_KEY = 'BAPKqApFtRqU3RVi6TgIoQqI5WjC4_uVjXpre4hVhNxG2ZVVZZgNgPWuritaJV4YPhrwg-ly003sTFB9fclCSL8';
+  let pushActive = false;
+  function b64urlToBytes(s) {
+    const b = atob((s + '='.repeat((4 - (s.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+    return Uint8Array.from(b, (c) => c.charCodeAt(0));
+  }
+  /**
+   * Echte Push-Erinnerungen: Abo anlegen und mit Erinnerungszeit im Abgleich ablegen.
+   * Ein geplanter Job schickt dann zur Erinnerungszeit eine Push-Nachricht,
+   * auch wenn die App geschlossen ist. Braucht einen Sync-Code.
+   */
+  async function syncPush() {
+    try {
+      if (!swReg || !swReg.pushManager || !('Notification' in window) || Notification.permission !== 'granted') return (pushActive = false);
+      if (!GiessSync.configured || !GiessSync.code) return (pushActive = false);
+      let sub = await swReg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await swReg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlToBytes(VAPID_PUBLIC_KEY) });
+      }
+      const s = state.settings;
+      pushActive = await GiessSync.saveDevice({
+        sub: JSON.parse(JSON.stringify(sub)),
+        reminderTime: s.reminderTime || '08:00',
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Berlin',
+        winterMode: !!s.winterMode,
+        winterFactor: Number(s.winterFactor) || 1.5,
+        fertWinterPause: s.fertWinterPause !== false,
+      });
+    } catch (e) {
+      console.warn('[push]', e);
+      pushActive = false;
+    }
+    return pushActive;
+  }
+  GiessSync.onStatus((st) => { if (st === 'on') syncPush(); });
+
   function pingWorker(force) {
     // Badge sofort setzen; Benachrichtigung nur, wenn die App gerade nicht sichtbar ist.
     if (!swReg) { Core.checkAndNotify(null); return; }
@@ -794,10 +835,16 @@
     btn.hidden = false;
     const perm = Notification.permission;
     if (perm === 'granted') {
-      const periodic = swReg && 'periodicSync' in swReg && (await registerPeriodic());
-      el.textContent = periodic
-        ? 'Aktiv – das Handy prüft auch im Hintergrund.'
-        : 'Aktiv, solange die App im Hintergrund geöffnet ist. Das App-Symbol zeigt fällige Pflanzen als Zahl.';
+      // Nicht ewig warten, falls das Abo hängt (z. B. kein Netz).
+      const push = await Promise.race([syncPush(), new Promise((r) => setTimeout(() => r(false), 5000))]);
+      const periodic = !push && swReg && 'periodicSync' in swReg && (await registerPeriodic());
+      el.textContent = push
+        ? 'Aktiv – Erinnerungen kommen auch, wenn die App geschlossen ist.'
+        : periodic
+          ? 'Aktiv – das Handy prüft auch im Hintergrund.'
+          : GiessSync.configured && !GiessSync.code
+            ? 'Aktiv, solange die App geöffnet ist. Damit Erinnerungen auch bei geschlossener App kommen, unten unter „Auf mehreren Geräten“ einen Code erstellen.'
+            : 'Aktiv, solange die App im Hintergrund geöffnet ist. Das App-Symbol zeigt fällige Pflanzen als Zahl.';
       btn.textContent = 'Testen';
     } else if (perm === 'denied') {
       el.textContent = 'Blockiert – lässt sich in den Systemeinstellungen ändern.';
@@ -819,7 +866,7 @@
       return;
     }
     const res = await Notification.requestPermission();
-    if (res === 'granted') toast('Erinnerungen sind an');
+    if (res === 'granted') { toast('Erinnerungen sind an'); await syncPush(); }
     notifState();
   });
 
@@ -837,6 +884,7 @@
     await saveSettings(state.settings);
     fillSettings();
     afterChange();
+    syncPush();
   }
 
   $('#open-settings').addEventListener('click', () => { fillSettings(); notifState(); renderSync(); openSheet($('#settings-sheet')); });

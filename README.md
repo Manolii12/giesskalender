@@ -14,10 +14,10 @@ Eine kleine Web-App (PWA), die dich erinnert, wann deine Pflanzen Wasser brauche
 - Abgleich zwischen Geräten ohne Konto: Ein Gerät erstellt einen Code, weitere Geräte geben ihn ein und sehen dieselben Pflanzen (über Firebase Firestore)
 
 ## Erinnerungen – was wo funktioniert
-Damit Erinnerungen auch bei **geschlossener App** kommen, schickt ein geplanter GitHub-Actions-Job ([`reminders.yml`](.github/workflows/reminders.yml), alle 15 Minuten) eine Web-Push-Nachricht:
+Damit Erinnerungen auch bei **geschlossener App** kommen, schickt ein geplanter GitHub-Actions-Job ([`reminders.yml`](.github/workflows/reminders.yml), stündlich) eine Web-Push-Nachricht:
 
 - Jedes Gerät mit erlaubten Benachrichtigungen und Sync-Code legt sein Push-Abo, seine Erinnerungszeit und Zeitzone unter `gardens/{CODE}/devices/{id}` ab.
-- Der Job ([`scripts/send-reminders.mjs`](scripts/send-reminders.mjs)) liest alle Geräte, prüft mit derselben Logik wie die App (`core.js`), was fällig ist, und schickt ab der Erinnerungszeit höchstens eine Nachricht pro Gerät und Tag.
+- Der Job ([`scripts/send-reminders.mjs`](scripts/send-reminders.mjs)) liest alle Geräte, prüft mit derselben Logik wie die App (`core.js`), was fällig ist, und schickt ab der Erinnerungszeit höchstens eine Nachricht pro Gerät und Tag. Da der Job stündlich läuft, kommt die Erinnerung innerhalb der Stunde nach der eingestellten Zeit.
 - Funktioniert auf Android und auf dem iPhone (ab iOS 16.4, App muss zum Home-Bildschirm hinzugefügt sein).
 - Ohne Sync-Code erinnert die App nur, solange sie läuft (Android/Chrome zusätzlich per Hintergrundprüfung). Der Kalenderexport (Einstellungen → „Kalenderdatei laden“) geht immer.
 

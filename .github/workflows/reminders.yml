@@ -1,11 +1,17 @@
 name: Gieß-Erinnerungen
 
 # Schickt die tägliche Erinnerung per Web-Push, auch wenn die App geschlossen ist.
-# GitHub startet geplante Läufe oft ein paar Minuten später als angegeben.
+# Läuft stündlich (Minute 7, weil zur vollen Stunde viele Jobs warten).
+# Die Erinnerung kommt also in der Stunde nach der eingestellten Zeit,
+# GitHub startet geplante Läufe oft noch ein paar Minuten später.
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '7 * * * *'
   workflow_dispatch:
+
+# Der Job braucht nur Lesezugriff auf das Repository.
+permissions:
+  contents: read
 
 concurrency:
   group: reminders

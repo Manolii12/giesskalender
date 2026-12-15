@@ -1,7 +1,7 @@
 /*
  * Gießela – tägliche Erinnerung per Web-Push.
  *
- * Läuft alle 15 Minuten in GitHub Actions (.github/workflows/reminders.yml).
+ * Läuft stündlich in GitHub Actions (.github/workflows/reminders.yml).
  * Liest alle Geräte mit Push-Abo (gardens/{CODE}/devices/{id}), prüft mit derselben
  * Logik wie die App (core.js), welche Pflanzen fällig sind, und schickt ab der
  * eingestellten Erinnerungszeit höchstens eine Push-Nachricht pro Gerät und Tag.

@@ -69,21 +69,55 @@
   // ---------- Hilfen ----------
   const rid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
   const blobToDataURL = (b) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(b); });
-  const dataURLToBlob = async (u) => (await fetch(u)).blob();
+  /** data:-URL → Blob ohne fetch() (zuverlässiger in iOS-Web-Apps). */
+  function dataURLToBlob(u) {
+    const [head, b64] = u.split(',');
+    const type = (head.match(/^data:([^;]+)/) || [])[1] || 'image/jpeg';
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type });
+  }
 
+  /** Lädt ein Foto über ein <img> – so, wie die App es auch anzeigt. */
+  function loadImage(blob) {
+    return new Promise((res, rej) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { res(img); setTimeout(() => URL.revokeObjectURL(url), 0); };
+      img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Bild nicht ladbar')); };
+      img.src = url;
+    });
+  }
+
+  /**
+   * Foto verkleinert als data:-URL. Auf iPhones lassen sich in IndexedDB
+   * gespeicherte Fotos oft nicht per FileReader/createImageBitmap lesen –
+   * deshalb zuerst über <img> + canvas.toDataURL, erst zuletzt FileReader.
+   */
   async function shrinkPhoto(blob) {
-    try {
-      const bmp = await createImageBitmap(blob);
-      const scale = Math.min(1, PHOTO_MAX / Math.max(bmp.width, bmp.height));
+    const draw = (src, w, h) => {
+      const scale = Math.min(1, PHOTO_MAX / Math.max(w, h));
       const canvas = document.createElement('canvas');
-      canvas.width = Math.round(bmp.width * scale);
-      canvas.height = Math.round(bmp.height * scale);
-      canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
-      const small = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.75));
-      return blobToDataURL(small || blob);
-    } catch (e) {
-      return blobToDataURL(blob);
+      canvas.width = Math.max(1, Math.round(w * scale));
+      canvas.height = Math.max(1, Math.round(h * scale));
+      canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height);
+      const out = canvas.toDataURL('image/jpeg', 0.75);
+      if (!out || out.length < 100) throw new Error('leeres Bild');
+      return out;
+    };
+    try { const img = await loadImage(blob); return draw(img, img.naturalWidth, img.naturalHeight); } catch (e) { /* nächster Weg */ }
+    try { const bmp = await createImageBitmap(blob); return draw(bmp, bmp.width, bmp.height); } catch (e) { /* nächster Weg */ }
+    return blobToDataURL(blob);
+  }
+
+  async function fetchPhoto(id, rev) {
+    const snap = await sdk.getDoc(photoDoc(id)).catch(() => null);
+    const d = snap && snap.exists() ? snap.data() : null;
+    if (d && d.rev === rev && typeof d.data === 'string' && d.data.startsWith('data:')) {
+      try { return dataURLToBlob(d.data); } catch (e) { noteError('Foto: ' + e.message); }
     }
+    return null;
   }
 
   /** Pflanze für Firestore: ohne Foto-Blob, ohne undefined-Werte. */
@@ -168,7 +202,15 @@
       return;
     }
     if (!r.id || !r.name || !r.lastWatered) return;
-    if (local && localTs >= r.updatedAt) return;
+    if (local && localTs >= r.updatedAt) {
+      // Gleiche Fassung, aber das Foto fehlt hier noch (nachgeliefert oder
+      // beim ersten Mal nicht geladen): nur das Foto holen.
+      if (localTs === r.updatedAt && r.photoRev && !(local.photo instanceof Blob && local.photoRev === r.photoRev)) {
+        const photo = await fetchPhoto(r.id, r.photoRev);
+        if (photo) await api.saveLocal({ ...api.get(r.id), photo, photoRev: r.photoRev });
+      }
+      return;
+    }
     const meta = await loadMeta();
     if (meta.pendingDeletes && meta.pendingDeletes[r.id] >= r.updatedAt) return; // hier gelöscht, noch nicht hochgeladen
 
@@ -178,11 +220,8 @@
       if (local && local.photoRev === r.photoRev && local.photo instanceof Blob) {
         photo = local.photo; photoRev = r.photoRev;
       } else {
-        const snap = await sdk.getDoc(photoDoc(r.id)).catch(() => null);
-        const d = snap && snap.exists() ? snap.data() : null;
-        if (d && d.rev === r.photoRev && typeof d.data === 'string' && d.data.startsWith('data:')) {
-          photo = await dataURLToBlob(d.data); photoRev = r.photoRev;
-        }
+        photo = await fetchPhoto(r.id, r.photoRev);
+        if (photo) photoRev = r.photoRev;
       }
     }
     const { deleted, ...rest } = r;
@@ -194,7 +233,10 @@
     // Jede Pflanze einzeln absichern, damit ein Fehler nicht den Rest aufhält.
     for (const p of [...api.all()]) {
       const r = remote.get(p.id);
-      if (!r || (Number(p.updatedAt) || 0) > (Number(r.updatedAt) || 0)) {
+      const newer = !r || (Number(p.updatedAt) || 0) > (Number(r.updatedAt) || 0);
+      // Foto ist hier vorhanden, kam aber nie in der Cloud an (z. B. früher nicht lesbar).
+      const photoMissing = r && !r.deleted && p.photo instanceof Blob && (Number(p.updatedAt) || 0) >= (Number(r.updatedAt) || 0) && r.photoRev !== p.photoRev;
+      if (newer || photoMissing) {
         try { await upload(p); } catch (e) { console.warn('[sync] Hochladen fehlgeschlagen', p.id, e); noteError(e); }
       }
     }

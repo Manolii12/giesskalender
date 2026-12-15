@@ -755,7 +755,10 @@
 
   // ---------- Benachrichtigungen ----------
   const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 && !/Android/.test(navigator.userAgent));
-  const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  // Neuere iOS-Versionen melden Home-Bildschirm-Apps nicht immer als „standalone“.
+  // Benachrichtigungen gibt es auf dem iPhone aber nur dort – das zählt also auch.
+  const isStandalone = ['standalone', 'fullscreen', 'minimal-ui'].some((m) => matchMedia(`(display-mode: ${m})`).matches) ||
+    navigator.standalone === true || (isIOS && 'Notification' in window);
   let swReg = null;
 
   async function setupWorker() {

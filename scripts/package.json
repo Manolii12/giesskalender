@@ -1,0 +1,13 @@
+{
+  "name": "giessela-reminders",
+  "private": true,
+  "type": "module",
+  "description": "Schickt die tägliche Gieß-Erinnerung per Web-Push (läuft in GitHub Actions).",
+  "scripts": {
+    "send": "node send-reminders.mjs"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "web-push": "^3.6.7"
+  }
+}

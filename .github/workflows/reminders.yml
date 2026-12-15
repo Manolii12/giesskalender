@@ -1,0 +1,40 @@
+name: Gieß-Erinnerungen
+
+# Schickt die tägliche Erinnerung per Web-Push, auch wenn die App geschlossen ist.
+# Läuft stündlich (Minute 7, weil zur vollen Stunde viele Jobs warten).
+# Die Erinnerung kommt also in der Stunde nach der eingestellten Zeit,
+# GitHub startet geplante Läufe oft noch ein paar Minuten später.
+on:
+  schedule:
+    - cron: '7 * * * *'
+  workflow_dispatch:
+
+# Der Job braucht nur Lesezugriff auf das Repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: reminders
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: scripts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: scripts/package-lock.json
+      - run: npm ci --omit=dev --no-audit --no-fund
+      - name: Erinnerungen verschicken
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          VAPID_PUBLIC_KEY: BAPKqApFtRqU3RVi6TgIoQqI5WjC4_uVjXpre4hVhNxG2ZVVZZgNgPWuritaJV4YPhrwg-ly003sTFB9fclCSL8
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+        run: node send-reminders.mjs

@@ -9,14 +9,25 @@ Eine kleine Web-App (PWA), die dich erinnert, wann deine Pflanzen Wasser brauche
 - Gießprotokoll mit Auswertung („du gießt im Schnitt alle X Tage“) und Vorschlag zum Anpassen
 - Winterruhe: Gießintervalle von November bis Februar automatisch verlängern
 - Düngeerinnerung pro Pflanze mit eigenem Rhythmus (z. B. alle 28 Tage), eigene Liste „Heute düngen“, optional Winterpause (Termine rutschen auf den 1. März)
-- Erinnerungen: Benachrichtigungen + Zahl am App-Symbol, regelmäßige Hintergrundprüfung (Android/Chrome), Kalenderexport (.ics) mit Alarm
+- Erinnerungen: echte Push-Benachrichtigungen auch bei geschlossener App (mit Sync-Code), Zahl am App-Symbol, Kalenderexport (.ics) mit Alarm
 - Sicherung als JSON exportieren/importieren
 - Abgleich zwischen Geräten ohne Konto: Ein Gerät erstellt einen Code, weitere Geräte geben ihn ein und sehen dieselben Pflanzen (über Firebase Firestore)
 
 ## Erinnerungen – was wo funktioniert
-Ohne eigenen Server kann eine Web-App nicht zuverlässig im Hintergrund wecken.
-- **Android (Chrome, installiert):** prüft periodisch im Hintergrund und benachrichtigt.
-- **iPhone:** Benachrichtigungen nur bei installierter App; im Hintergrund pausiert iOS die App. Zuverlässig ist dort der **Kalenderexport** (Einstellungen → „Kalenderdatei laden“).
+Damit Erinnerungen auch bei **geschlossener App** kommen, schickt ein geplanter GitHub-Actions-Job ([`reminders.yml`](.github/workflows/reminders.yml), stündlich) eine Web-Push-Nachricht:
+
+- Jedes Gerät mit erlaubten Benachrichtigungen und Sync-Code legt sein Push-Abo, seine Erinnerungszeit und Zeitzone unter `gardens/{CODE}/devices/{id}` ab.
+- Der Job ([`scripts/send-reminders.mjs`](scripts/send-reminders.mjs)) liest alle Geräte, prüft mit derselben Logik wie die App (`core.js`), was fällig ist, und schickt ab der Erinnerungszeit höchstens eine Nachricht pro Gerät und Tag. Da der Job stündlich läuft, kommt die Erinnerung innerhalb der Stunde nach der eingestellten Zeit.
+- Funktioniert auf Android und auf dem iPhone (ab iOS 16.4, App muss zum Home-Bildschirm hinzugefügt sein).
+- Ohne Sync-Code erinnert die App nur, solange sie läuft (Android/Chrome zusätzlich per Hintergrundprüfung). Der Kalenderexport (Einstellungen → „Kalenderdatei laden“) geht immer.
+
+### Push einrichten (einmalig)
+1. **Firestore-Regeln** aktualisieren: Inhalt von [`firestore.rules`](firestore.rules) in der Firebase-Konsole unter Firestore → Regeln einfügen → Veröffentlichen (neu ist `devices`).
+2. **Dienstkonto:** Firebase-Konsole → Zahnrad → Projekteinstellungen → Dienstkonten → „Neuen privaten Schlüssel generieren“. Den Inhalt der heruntergeladenen JSON-Datei auf GitHub unter Settings → Secrets and variables → Actions → „New repository secret“ als `FIREBASE_SERVICE_ACCOUNT` speichern.
+3. **VAPID-Schlüssel:** den privaten Schlüssel als Secret `VAPID_PRIVATE_KEY` speichern. Der öffentliche steht in `app.js` und `reminders.yml`. Neues Schlüsselpaar: `npx web-push generate-vapid-keys` (dann beide Stellen anpassen; Geräte müssen die App einmal öffnen).
+4. Unter Actions → „Gieß-Erinnerungen“ → „Run workflow“ einmal von Hand starten und im Protokoll prüfen.
+
+Hinweis: GitHub pausiert geplante Läufe, wenn im Repository 60 Tage lang nichts passiert. Dann unter Actions den Workflow wieder aktivieren.
 
 ## Abgleich zwischen Geräten einrichten (einmalig)
 Der Abgleich nutzt den kostenlosen Spark-Tarif von Firebase. Solange in `sync.js` keine Konfiguration steht, ist der Bereich in den Einstellungen ausgeblendet.

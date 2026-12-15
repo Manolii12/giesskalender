@@ -153,6 +153,41 @@
   const plantsCol = () => sdk.collection(fs, 'gardens', code, 'plants');
   const plantDoc = (id) => sdk.doc(fs, 'gardens', code, 'plants', id);
   const photoDoc = (id) => sdk.doc(fs, 'gardens', code, 'photos', id);
+  const deviceDoc = (c, id) => sdk.doc(fs, 'gardens', c, 'devices', id);
+
+  // ---------- Push-Erinnerungen ----------
+  // Jedes Gerät mit Push-Abo legt unter gardens/{CODE}/devices/{id} sein Abo und
+  // seine Erinnerungszeit ab. Ein geplanter GitHub-Actions-Job (scripts/send-reminders.mjs)
+  // liest das und schickt zur Erinnerungszeit eine Push-Nachricht, auch wenn die App zu ist.
+  let lastDeviceJson = null;
+  async function deviceId() {
+    const m = await loadMeta();
+    if (m.deviceId) return m.deviceId;
+    const id = rid();
+    await saveMeta({ deviceId: id });
+    return id;
+  }
+  async function saveDevice(info) {
+    if (!code || !GiessSync.configured) return false;
+    const json = JSON.stringify([code, info]);
+    if (json === lastDeviceJson) return true; // unverändert – nicht jedes Mal schreiben
+    await loadSdk();
+    fs = sdk.firestore;
+    const id = await deviceId();
+    // merge: lastNotified schreibt der Server, das soll hier nicht überschrieben werden.
+    // Nicht auf die Bestätigung warten: ohne Netz reiht Firestore den Schreibvorgang ein.
+    lastDeviceJson = json;
+    sdk.setDoc(deviceDoc(code, id), { ...info, updatedAt: Date.now() }, { merge: true })
+      .catch((e) => { if (lastDeviceJson === json) lastDeviceJson = null; console.warn('[sync] Gerät nicht gespeichert', e); noteError(e); });
+    return true;
+  }
+  async function removeDevice() {
+    if (!code || !sdk) return;
+    const m = await loadMeta();
+    if (!m.deviceId) return;
+    lastDeviceJson = null;
+    await sdk.deleteDoc(deviceDoc(code, m.deviceId)).catch((e) => console.warn('[sync] Gerät nicht abgemeldet', e));
+  }
 
   // ---------- Hochladen ----------
   async function upload(p) {
@@ -349,11 +384,14 @@
     },
     /** Dieses Gerät trennen. Die Pflanzen bleiben auf dem Gerät. */
     async leave() {
+      await removeDevice();
       stop();
       code = null;
       await saveMeta({ code: null, pendingDeletes: {} });
       setStatus('off');
     },
+    /** Push-Abo und Erinnerungseinstellungen dieses Geräts ablegen (für den Push-Server). */
+    saveDevice,
     /** Lokale Änderung an einer Pflanze. */
     push(p) {
       if (!code || !sdk || !unsub) return;

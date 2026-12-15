@@ -156,6 +156,23 @@
     return `${names.slice(0, 2).join(', ')} und ${names.length - 2} weitere`;
   }
 
+  /** Titel und Text der Erinnerung – gleich für App, Service Worker und Push-Server. */
+  function reminderText(wn, fn) {
+    if (wn.length && fn.length) {
+      return { title: 'Heute ist Pflegetag', body: `Gießen: ${namesList(wn)}. Düngen: ${namesList(fn)}.` };
+    }
+    if (fn.length) {
+      return {
+        title: fn.length === 1 ? `${fn[0]} braucht Dünger` : `${fn.length} Pflanzen brauchen Dünger`,
+        body: fn.length === 1 ? 'Heute ist Düngetag.' : `Heute dran: ${namesList(fn)}.`,
+      };
+    }
+    return {
+      title: wn.length === 1 ? `${wn[0]} hat Durst` : `${wn.length} Pflanzen haben Durst`,
+      body: wn.length === 1 ? 'Heute ist Gießtag.' : `Heute dran: ${namesList(wn)}.`,
+    };
+  }
+
   /**
    * Prüft fällige Pflanzen, setzt das App-Badge und zeigt höchstens
    * einmal pro Tag (ab der Erinnerungszeit) eine Benachrichtigung.
@@ -187,19 +204,7 @@
     if (!opts.force && (settings.lastNotified === todayStr || now < reminderMoment)) return due.length;
     if (!root.Notification || root.Notification.permission !== 'granted') return due.length;
 
-    const wn = water.map((p) => p.name);
-    const fn = fert.map((p) => p.name);
-    let title, body;
-    if (wn.length && fn.length) {
-      title = 'Heute ist Pflegetag';
-      body = `Gießen: ${namesList(wn)}. Düngen: ${namesList(fn)}.`;
-    } else if (fn.length) {
-      title = fn.length === 1 ? `${fn[0]} braucht Dünger` : `${fn.length} Pflanzen brauchen Dünger`;
-      body = fn.length === 1 ? 'Heute ist Düngetag.' : `Heute dran: ${namesList(fn)}.`;
-    } else {
-      title = wn.length === 1 ? `${wn[0]} hat Durst` : `${wn.length} Pflanzen haben Durst`;
-      body = wn.length === 1 ? 'Heute ist Gießtag.' : `Heute dran: ${namesList(wn)}.`;
-    }
+    const { title, body } = reminderText(water.map((p) => p.name), fert.map((p) => p.name));
     await registration.showNotification(
       title,
       {
@@ -220,6 +225,6 @@
     DAY, startOfDay, parseDay, toDayString, addDays, diffDays,
     isWinter, effectiveInterval, nextDue, status, fertStatus,
     db, getSettings, saveSettings, DEFAULT_SETTINGS,
-    namesList, checkAndNotify,
+    namesList, reminderText, checkAndNotify,
   };
-})(self);
+})(typeof self !== 'undefined' ? self : globalThis);

@@ -1,4 +1,4 @@
-/* Service Worker: Offline-Cache, Hintergrund-Prüfung, Klick auf Benachrichtigung */
+/* Service Worker: Offline-Cache, Push-Erinnerungen, Hintergrund-Prüfung, Klick auf Benachrichtigung */
 importScripts('core.js');
 
 const VERSION = 'v7';
@@ -64,6 +64,33 @@ self.addEventListener('periodicsync', (event) => {
   if (event.tag === 'giess-check') {
     event.waitUntil(Core.checkAndNotify(self.registration));
   }
+});
+
+// Push vom Erinnerungs-Job (GitHub Actions) – kommt auch, wenn die App geschlossen ist.
+self.addEventListener('push', (event) => {
+  let d = {};
+  try { d = event.data ? event.data.json() : {}; } catch (e) { d = { body: event.data && event.data.text() }; }
+  event.waitUntil((async () => {
+    let settings = null;
+    try { settings = await Core.getSettings(); } catch (e) { /* IndexedDB nicht lesbar – trotzdem anzeigen */ }
+    const today = Core.toDayString(new Date());
+    // Hat die App heute schon selbst erinnert, die Meldung nur still ersetzen.
+    // (iOS verlangt, dass jede Push-Nachricht eine Benachrichtigung zeigt.)
+    const already = !!settings && settings.lastNotified === today;
+    try { if (d.count && 'setAppBadge' in self.navigator) await self.navigator.setAppBadge(d.count); } catch (e) {}
+    await self.registration.showNotification(d.title || 'Gießela', {
+      body: d.body || 'Deine Pflanzen warten auf dich.',
+      tag: 'giess-due',
+      renotify: !already,
+      icon: 'icons/icon-192.png',
+      badge: 'icons/badge-96.png',
+      data: { url: './' },
+    });
+    if (settings && !already) {
+      settings.lastNotified = today;
+      try { await Core.saveSettings(settings); } catch (e) {}
+    }
+  })());
 });
 
 self.addEventListener('message', (event) => {

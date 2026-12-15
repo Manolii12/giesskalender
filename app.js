@@ -755,7 +755,10 @@
 
   // ---------- Benachrichtigungen ----------
   const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1 && !/Android/.test(navigator.userAgent));
-  const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  // Neuere iOS-Versionen melden Home-Bildschirm-Apps nicht immer als „standalone“.
+  // Benachrichtigungen gibt es auf dem iPhone aber nur dort – das zählt also auch.
+  const isStandalone = ['standalone', 'fullscreen', 'minimal-ui'].some((m) => matchMedia(`(display-mode: ${m})`).matches) ||
+    navigator.standalone === true || (isIOS && 'Notification' in window);
   let swReg = null;
 
   async function setupWorker() {
@@ -780,6 +783,7 @@
   // Öffentlicher VAPID-Schlüssel für Web-Push (der private liegt als Secret in GitHub).
   const VAPID_PUBLIC_KEY = 'BAPKqApFtRqU3RVi6TgIoQqI5WjC4_uVjXpre4hVhNxG2ZVVZZgNgPWuritaJV4YPhrwg-ly003sTFB9fclCSL8';
   let pushActive = false;
+  let pushProblem = ''; // Grund, warum Push gerade nicht geht – steht in den Einstellungen
   function b64urlToBytes(s) {
     const b = atob((s + '='.repeat((4 - (s.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
     return Uint8Array.from(b, (c) => c.charCodeAt(0));
@@ -791,7 +795,10 @@
    */
   async function syncPush() {
     try {
-      if (!swReg || !swReg.pushManager || !('Notification' in window) || Notification.permission !== 'granted') return (pushActive = false);
+      pushProblem = '';
+      if (!swReg) { pushProblem = 'Service Worker nicht bereit'; return (pushActive = false); }
+      if (!swReg.pushManager) { pushProblem = isIOS && !isStandalone ? 'nur in der App vom Home-Bildschirm' : 'Push wird hier nicht unterstützt'; return (pushActive = false); }
+      if (!('Notification' in window) || Notification.permission !== 'granted') return (pushActive = false);
       if (!GiessSync.configured || !GiessSync.code) return (pushActive = false);
       let sub = await swReg.pushManager.getSubscription();
       if (!sub) {
@@ -808,6 +815,7 @@
       });
     } catch (e) {
       console.warn('[push]', e);
+      pushProblem = String((e && (e.name || e.message)) || e).slice(0, 80);
       pushActive = false;
     }
     return pushActive;
@@ -844,7 +852,8 @@
           ? 'Aktiv – das Handy prüft auch im Hintergrund.'
           : GiessSync.configured && !GiessSync.code
             ? 'Aktiv, solange die App geöffnet ist. Damit Erinnerungen auch bei geschlossener App kommen, unten unter „Auf mehreren Geräten“ einen Code erstellen.'
-            : 'Aktiv, solange die App im Hintergrund geöffnet ist. Das App-Symbol zeigt fällige Pflanzen als Zahl.';
+            : 'Aktiv, solange die App im Hintergrund geöffnet ist. Das App-Symbol zeigt fällige Pflanzen als Zahl.' +
+              (pushProblem ? ` (Push: ${pushProblem})` : (GiessSync.code ? ' (Push: keine Antwort)' : ''));
       btn.textContent = 'Testen';
     } else if (perm === 'denied') {
       el.textContent = 'Blockiert – lässt sich in den Systemeinstellungen ändern.';

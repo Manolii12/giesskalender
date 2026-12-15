@@ -1,7 +1,7 @@
 /* Service Worker: Offline-Cache, Push-Erinnerungen, Hintergrund-Prüfung, Klick auf Benachrichtigung */
 importScripts('core.js');
 
-const VERSION = 'v7';
+const VERSION = 'v8';
 const SHELL = `giess-shell-${VERSION}`;
 const RUNTIME = `giess-runtime-${VERSION}`;
 const SHELL_FILES = [

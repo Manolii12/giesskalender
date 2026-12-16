@@ -69,7 +69,15 @@ export function decide(device, plants, now) {
 }
 
 async function main() {
-  const account = JSON.parse(need('FIREBASE_SERVICE_ACCOUNT'));
+  let account;
+  try {
+    account = JSON.parse(need('FIREBASE_SERVICE_ACCOUNT'));
+    if (!account.private_key || !account.client_email) throw new Error('kein Dienstkonto');
+  } catch (e) {
+    console.error('FIREBASE_SERVICE_ACCOUNT enthält nicht die JSON-Datei des Firebase-Dienstkontos ' +
+      '(Projekteinstellungen → Dienstkonten → „Neuen privaten Schlüssel generieren“). Den ganzen Dateiinhalt als Secret speichern.');
+    process.exit(1);
+  }
   webpush.setVapidDetails(SUBJECT, need('VAPID_PUBLIC_KEY'), need('VAPID_PRIVATE_KEY'));
   initializeApp({ credential: cert(account) });
   const fs = getFirestore();
